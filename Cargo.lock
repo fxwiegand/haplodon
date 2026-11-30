@@ -4095,9 +4095,9 @@ dependencies = [
 
 [[package]]
 name = "varlociraptor"
-version = "8.12.1"
+version = "8.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b4cf39a78a91c48c91ee7a799812fa86d560ea594cc3b646edb411a797de1d1"
+checksum = "3c1236edb84e11a88732ec471eb99d487d2fcb56817816231983d1a8009dacb2"
 dependencies = [
  "GSL",
  "aho-corasick",
