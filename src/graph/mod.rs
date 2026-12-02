@@ -551,12 +551,22 @@ impl VariantGraph {
             }
 
             // Paths with the same relevant alleles that end in the same node continue the same
-            // way, so only the best of them stays in the beam.
+            // way, so only the best of them stays in the beam. The beam keeps the k best sets
+            // of relevant alleles, each with all its end nodes.
             next_beam.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-            beam = next_beam
+            let next_beam = next_beam
                 .into_iter()
                 .unique_by(|(path, ..)| (alleles(path), path.last().copied()))
+                .collect_vec();
+            let best: HashSet<_> = next_beam
+                .iter()
+                .map(|(path, ..)| alleles(path))
+                .unique()
                 .take(k)
+                .collect();
+            beam = next_beam
+                .into_iter()
+                .filter(|(path, ..)| best.contains(&alleles(path)))
                 .collect();
         }
 
@@ -646,7 +656,6 @@ mod tests {
     use super::*;
     use crate::graph::node::{Node, NodeType};
     use bio::stats::Prob;
-    use itertools::iproduct;
     use petgraph::{Directed, Graph};
     use rust_htslib::bcf::{Read, Reader};
     use std::fs;
@@ -980,23 +989,18 @@ mod tests {
 
     #[test]
     fn top_k_paths_counts_paths_differing_in_irrelevant_alleles_once() {
-        let snvs = (0..4).map(|pos| (pos, "A", "C")).collect_vec();
-        let edges = iproduct!(0..3, [false, true], [false, true])
-            .map(|(index, from_variant, to_variant)| (index, from_variant, to_variant, 0))
-            .collect_vec();
+        let snvs = (0..3).map(|pos| (pos, "A", "C")).collect_vec();
+        let mut edges = vec![(0, false, false, 10), (0, false, true, 9)];
+        edges.extend([(0, true, false, 8), (0, true, true, 7)]);
+        edges.extend([(1, false, true, 10), (1, true, true, 10)]);
         let graph = phased_graph(&snvs, &edges);
-        // Only the first and the last site are coding.
-        let coding = |node: &Node| node.pos % 3 == 0;
+        // Site 1 is intronic, and its two alleles alone would fill a beam of two.
+        let coding = |node: &Node| node.pos != 1;
 
-        let paths = graph.top_k_paths(&(0..=3), 4, coding);
+        let paths = graph.top_k_paths(&(0..=2), 2, coding);
 
-        let combinations = paths.iter().map(|path| {
-            path.0
-                .iter()
-                .filter(|&&node| coding(&graph.graph[node]))
-                .collect_vec()
-        });
-        assert_eq!(combinations.unique().count(), 4);
+        // Both alleles of the first site are kept.
+        assert_eq!(paths.iter().map(|path| path.0[0]).unique().count(), 2);
     }
 
     #[test]
