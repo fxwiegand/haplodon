@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.2](https://github.com/fxwiegand/haplodon/compare/v0.21.1...v0.21.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* Only count reference support if a fragment favors the reference over every alternative allele ([#359](https://github.com/fxwiegand/haplodon/issues/359)) ([cc7a761](https://github.com/fxwiegand/haplodon/commit/cc7a7616fbf7e9d07c2308462546d1ee2ab5751c))
+
 ## [0.21.1](https://github.com/fxwiegand/haplodon/compare/v0.21.0...v0.21.1) (2026-12-02)
 
 
