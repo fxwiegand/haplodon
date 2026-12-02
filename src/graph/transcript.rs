@@ -288,7 +288,7 @@ impl Transcript {
             if !coding {
                 continue;
             }
-            let paths = graph.top_k_paths(&block, max_haplotypes);
+            let paths = graph.top_k_paths(&block, max_haplotypes, |node| in_cds(node.pos));
             if paths.is_empty() {
                 warn!(
                     "Skipping transcript {}: a phase block has no path consistent with the reads",

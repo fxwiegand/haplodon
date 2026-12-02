@@ -464,9 +464,21 @@ impl VariantGraph {
         blocks
     }
 
-    /// The `k` best supported paths through the phase block.
-    pub(crate) fn top_k_paths(&self, block: &RangeInclusive<u32>, k: usize) -> Vec<HaplotypePath> {
+    /// The `k` best supported paths through the phase block. Paths that only differ in alleles
+    /// that aren't `relevant`, e.g. intronic ones, count once.
+    pub(crate) fn top_k_paths(
+        &self,
+        block: &RangeInclusive<u32>,
+        k: usize,
+        relevant: impl Fn(&Node) -> bool,
+    ) -> Vec<HaplotypePath> {
         let (first, last) = (*block.start(), *block.end());
+        let alleles = |path: &[NodeIndex]| {
+            path.iter()
+                .filter(|&&node| relevant(&self.graph[node]))
+                .copied()
+                .collect_vec()
+        };
         let start_nodes: Vec<NodeIndex> = self
             .graph
             .node_indices()
@@ -538,10 +550,24 @@ impl VariantGraph {
                 }
             }
 
-            // Keep only top-k in beam
+            // Paths with the same relevant alleles that end in the same node continue the same
+            // way, so only the best of them stays in the beam. The beam keeps the k best sets
+            // of relevant alleles, each with all its end nodes.
             next_beam.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-            next_beam.truncate(k);
-            beam = next_beam;
+            let next_beam = next_beam
+                .into_iter()
+                .unique_by(|(path, ..)| (alleles(path), path.last().copied()))
+                .collect_vec();
+            let best: HashSet<_> = next_beam
+                .iter()
+                .map(|(path, ..)| alleles(path))
+                .unique()
+                .take(k)
+                .collect();
+            beam = next_beam
+                .into_iter()
+                .filter(|(path, ..)| best.contains(&alleles(path)))
+                .collect();
         }
 
         complete.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
@@ -549,11 +575,11 @@ impl VariantGraph {
             let last_node = *path.last().unwrap();
             self.graph[last_node].index == last
         });
-        complete.truncate(k);
         complete
             .into_iter()
+            .unique_by(|(path, ..)| alleles(path))
+            .take(k)
             .map(|(path, _, _)| HaplotypePath(path))
-            .unique()
             .collect()
     }
 
@@ -957,8 +983,24 @@ mod tests {
         let blocks = graph.phase_blocks();
 
         assert_eq!(blocks, vec![0..=1, 2..=3]);
-        assert_eq!(graph.top_k_paths(&blocks[0], 10).len(), 2);
-        assert_eq!(graph.top_k_paths(&blocks[0], 1).len(), 1);
+        assert_eq!(graph.top_k_paths(&blocks[0], 10, |_| true).len(), 2);
+        assert_eq!(graph.top_k_paths(&blocks[0], 1, |_| true).len(), 1);
+    }
+
+    #[test]
+    fn top_k_paths_counts_paths_differing_in_irrelevant_alleles_once() {
+        let snvs = (0..3).map(|pos| (pos, "A", "C")).collect_vec();
+        let mut edges = vec![(0, false, false, 10), (0, false, true, 9)];
+        edges.extend([(0, true, false, 8), (0, true, true, 7)]);
+        edges.extend([(1, false, true, 10), (1, true, true, 10)]);
+        let graph = phased_graph(&snvs, &edges);
+        // Site 1 is intronic, and its two alleles alone would fill a beam of two.
+        let coding = |node: &Node| node.pos != 1;
+
+        let paths = graph.top_k_paths(&(0..=2), 2, coding);
+
+        // Both alleles of the first site are kept.
+        assert_eq!(paths.iter().map(|path| path.0[0]).unique().count(), 2);
     }
 
     #[test]
@@ -974,6 +1016,6 @@ mod tests {
         graph.prune_edges_without_evidence();
 
         assert_eq!(graph.graph.edge_count(), 6);
-        assert_eq!(graph.top_k_paths(&(0..=2), 10).len(), 4);
+        assert_eq!(graph.top_k_paths(&(0..=2), 10, |_| true).len(), 4);
     }
 }
