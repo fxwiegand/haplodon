@@ -251,10 +251,16 @@ impl Transcript {
             let mut filtered_nodes: Vec<Node> = Vec::new();
             let mut filtered_edges: Vec<HashMap<String, u32>> = Vec::new();
             let mut last_cds_idx: Option<usize> = None;
+            let mut variant_end = 0;
 
             for (i, node) in nodes.iter().enumerate() {
-                if !in_cds(node.pos) {
+                // Alleles within the reference bases of an earlier variant, e.g. inside a
+                // deletion, can't be on the same copy.
+                if !in_cds(node.pos) || node.pos < variant_end {
                     continue;
+                }
+                if node.node_type.is_variant() {
+                    variant_end = node.pos + node.reference_allele.len() as i64;
                 }
                 if let Some(prev_idx) = last_cds_idx {
                     let span = &edge_reads[prev_idx..i];
@@ -1242,6 +1248,31 @@ chr1\tsource\tCDS\t400\t500\t.\t-\t0\tID=ENSP00000493377
 
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].len(), 4);
+    }
+
+    #[test]
+    fn alleles_inside_a_deletion_are_left_out() {
+        let transcript = transcript(Strand::Forward, vec![Cds::new(0, 29, 0)]);
+        let reference = HashMap::from([("test".to_string(), CODING.to_vec())]);
+        // Reads link the deletion of an alanine codon to an SNV in its deleted bases.
+        let variants = [(5, "AGCA", "A"), (7, "C", "T")];
+        let edges = [(0, false, false, 5), (0, true, true, 5)];
+
+        let (_, scores) = score_graph(
+            &transcript,
+            phased_graph(&variants, &edges),
+            &reference,
+            &HashMap::new(),
+        );
+
+        let proteins: HashSet<_> = scores
+            .iter()
+            .map(|score| score.0.altered_protein.to_string())
+            .collect();
+        assert_eq!(
+            proteins,
+            HashSet::from(["MAAAAAAAAX".into(), "MAAAAAAAX".into()])
+        );
     }
 
     #[test]
