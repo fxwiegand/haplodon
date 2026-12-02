@@ -464,9 +464,21 @@ impl VariantGraph {
         blocks
     }
 
-    /// The `k` best supported paths through the phase block.
-    pub(crate) fn top_k_paths(&self, block: &RangeInclusive<u32>, k: usize) -> Vec<HaplotypePath> {
+    /// The `k` best supported paths through the phase block. Paths that only differ in alleles
+    /// that aren't `relevant`, e.g. intronic ones, count once.
+    pub(crate) fn top_k_paths(
+        &self,
+        block: &RangeInclusive<u32>,
+        k: usize,
+        relevant: impl Fn(&Node) -> bool,
+    ) -> Vec<HaplotypePath> {
         let (first, last) = (*block.start(), *block.end());
+        let alleles = |path: &[NodeIndex]| {
+            path.iter()
+                .filter(|&&node| relevant(&self.graph[node]))
+                .copied()
+                .collect_vec()
+        };
         let start_nodes: Vec<NodeIndex> = self
             .graph
             .node_indices()
@@ -538,10 +550,14 @@ impl VariantGraph {
                 }
             }
 
-            // Keep only top-k in beam
+            // Paths with the same relevant alleles that end in the same node continue the same
+            // way, so only the best of them stays in the beam.
             next_beam.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-            next_beam.truncate(k);
-            beam = next_beam;
+            beam = next_beam
+                .into_iter()
+                .unique_by(|(path, ..)| (alleles(path), path.last().copied()))
+                .take(k)
+                .collect();
         }
 
         complete.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
@@ -549,11 +565,11 @@ impl VariantGraph {
             let last_node = *path.last().unwrap();
             self.graph[last_node].index == last
         });
-        complete.truncate(k);
         complete
             .into_iter()
+            .unique_by(|(path, ..)| alleles(path))
+            .take(k)
             .map(|(path, _, _)| HaplotypePath(path))
-            .unique()
             .collect()
     }
 
@@ -630,6 +646,7 @@ mod tests {
     use super::*;
     use crate::graph::node::{Node, NodeType};
     use bio::stats::Prob;
+    use itertools::iproduct;
     use petgraph::{Directed, Graph};
     use rust_htslib::bcf::{Read, Reader};
     use std::fs;
@@ -977,7 +994,28 @@ mod tests {
         let blocks = graph.phase_blocks();
 
         assert_eq!(blocks, vec![0..=1, 2..=3]);
-        assert_eq!(graph.top_k_paths(&blocks[0], 10).len(), 2);
-        assert_eq!(graph.top_k_paths(&blocks[0], 1).len(), 1);
+        assert_eq!(graph.top_k_paths(&blocks[0], 10, |_| true).len(), 2);
+        assert_eq!(graph.top_k_paths(&blocks[0], 1, |_| true).len(), 1);
+    }
+
+    #[test]
+    fn top_k_paths_counts_paths_differing_in_irrelevant_alleles_once() {
+        let snvs = (0..4).map(|pos| (pos, "A", "C")).collect_vec();
+        let edges = iproduct!(0..3, [false, true], [false, true])
+            .map(|(index, from_variant, to_variant)| (index, from_variant, to_variant, 0))
+            .collect_vec();
+        let graph = phased_graph(&snvs, &edges);
+        // Only the first and the last site are coding.
+        let coding = |node: &Node| node.pos % 3 == 0;
+
+        let paths = graph.top_k_paths(&(0..=3), 4, coding);
+
+        let combinations = paths.iter().map(|path| {
+            path.0
+                .iter()
+                .filter(|&&node| coding(&graph.graph[node]))
+                .collect_vec()
+        });
+        assert_eq!(combinations.unique().count(), 4);
     }
 }
