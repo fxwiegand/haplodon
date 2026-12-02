@@ -19,6 +19,7 @@ use bio::stats::{LogProb, PHREDProb};
 use itertools::Itertools;
 use log::{info, warn};
 use petgraph::graph::NodeIndex;
+use petgraph::visit::EdgeRef;
 use petgraph::{Directed, Graph};
 use rust_htslib::bcf::{Read, Reader, Record};
 use serde::{Deserialize, Serialize};
@@ -285,33 +286,32 @@ impl VariantGraph {
         info!("Adding read support for target {target}.");
         variant_graph.add_read_support(&supporting_reads, &possible_node_pairs)?;
 
+        // Drop reference alleles below min_vaf or carried by no copy, e.g. at homozygous sites.
+        variant_graph.graph.retain_nodes(|graph, node| {
+            let vaf = graph[node].max_vaf();
+            graph[node].node_type.is_variant() || (vaf > 0.0 && vaf >= min_vaf)
+        });
+
         info!("Removing edges without evidence for target {target}.");
-        variant_graph.prune_edges_without_evidence(&nodes_by_index)?;
+        variant_graph.prune_edges_without_evidence();
 
         Ok(variant_graph)
     }
 
-    pub(crate) fn prune_edges_without_evidence(
-        &mut self,
-        nodes_by_index: &HashMap<u32, Vec<NodeIndex>>,
-    ) -> Result<()> {
-        let sorted_positions: Vec<_> = nodes_by_index.keys().sorted().collect();
-        for (&idx_a, &idx_b) in sorted_positions.iter().tuple_windows() {
-            // Remove all edges without read support if and only if there is at least one edge with read support between any nodes at idx_a and idx_b
-            if self.has_read_support(&nodes_by_index[idx_a], &nodes_by_index[idx_b]) {
-                for &node_a in &nodes_by_index[idx_a] {
-                    for &node_b in &nodes_by_index[idx_b] {
-                        if let Some(edge) = self.graph.find_edge(node_a, node_b) {
-                            let edge_weight = self.graph.edge_weight(edge).unwrap();
-                            if edge_weight.supporting_reads.values().sum::<u32>() == 0 {
-                                self.graph.remove_edge(edge);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+    /// Removes an edge without reads if reads carry both its alleles across the gap.
+    /// Alleles no read carries across a gap keep all their edges there, as their phase is unknown.
+    pub(crate) fn prune_edges_without_evidence(&mut self) {
+        let supported = |edge: &Edge| edge.supporting_reads.values().sum::<u32>() > 0;
+        let (leaving, entering): (HashSet<_>, HashSet<_>) = self
+            .graph
+            .edge_references()
+            .filter(|edge| supported(edge.weight()))
+            .map(|edge| (edge.source(), edge.target()))
+            .unzip();
+        self.graph.retain_edges(|graph, edge| {
+            let (from, to) = graph.edge_endpoints(edge).unwrap();
+            supported(&graph[edge]) || !leaving.contains(&from) || !entering.contains(&to)
+        });
     }
 
     pub(crate) fn connect_consecutive_positions(
@@ -773,7 +773,7 @@ mod tests {
             path: observations_file,
             sample: "sample".to_string(),
         }];
-        let mut variant_graph = VariantGraph::build(
+        let variant_graph = VariantGraph::build(
             &calls_file,
             &observations,
             "OX512233.1",
@@ -781,29 +781,9 @@ mod tests {
             0.00,
         )
         .unwrap();
-        variant_graph.graph.add_edge(
-            NodeIndex::new(0),
-            NodeIndex::new(2),
-            Edge {
-                supporting_reads: HashMap::new(),
-            },
-        );
-        variant_graph.graph.add_edge(
-            NodeIndex::new(2),
-            NodeIndex::new(5),
-            Edge {
-                supporting_reads: HashMap::new(),
-            },
-        );
-        variant_graph.graph.add_edge(
-            NodeIndex::new(5),
-            NodeIndex::new(6),
-            Edge {
-                supporting_reads: HashMap::new(),
-            },
-        );
         let paths = variant_graph.paths();
-        assert_eq!(paths.len(), 4);
+        // Reads only show reference alleles, so all 2^4 combinations are paths.
+        assert_eq!(paths.len(), 16);
     }
 
     pub(crate) fn setup_variant_graph_with_nodes() -> VariantGraph {
@@ -1017,5 +997,21 @@ mod tests {
                 .collect_vec()
         });
         assert_eq!(combinations.unique().count(), 4);
+    }
+
+    #[test]
+    fn prune_keeps_alleles_without_reads_across_a_gap_unphased() {
+        let snvs = (0..3).map(|pos| (pos, "A", "C")).collect_vec();
+        // Both copies span the first gap, only the one with the variant at 1 spans the second.
+        let mut edges = vec![(0, false, true, 5), (0, true, false, 6)];
+        edges.extend([(0, false, false, 0), (0, true, true, 0)]);
+        edges.extend([(1, true, true, 1), (1, true, false, 0)]);
+        edges.extend([(1, false, false, 0), (1, false, true, 0)]);
+        let mut graph = phased_graph(&snvs, &edges);
+
+        graph.prune_edges_without_evidence();
+
+        assert_eq!(graph.graph.edge_count(), 6);
+        assert_eq!(graph.top_k_paths(&(0..=2), 10).len(), 4);
     }
 }
