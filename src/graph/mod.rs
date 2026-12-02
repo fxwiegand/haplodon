@@ -85,6 +85,13 @@ impl VariantGraph {
 
         let mut supporting_reads = HashMap::new();
         let mut alt_vafs: HashMap<(i64, String), f32> = HashMap::new();
+        let mut against_ref: HashMap<(String, Option<u64>), HashSet<i64>> = HashMap::new();
+        let supports_allele = |numerator, denominator| {
+            matches!(
+                BayesFactor::new(numerator, denominator).evidence_kass_raftery(),
+                KassRaftery::Positive | KassRaftery::Strong | KassRaftery::VeryStrong
+            )
+        };
 
         let mut variant_graph = Graph::<Node, Edge, Directed>::new();
         let mut index = 0;
@@ -171,9 +178,20 @@ impl VariantGraph {
                 &samples,
                 index,
             );
-            // Alleles below min_vaf still take their share from the reference allele.
+            // Alleles below min_vaf still take their share from the reference allele, and
+            // fragments that don't favor the reference over them don't support it.
             for (sample, vaf) in &var_node.vaf {
                 *alt_vafs.entry((position, sample.clone())).or_default() += vaf;
+            }
+            for (sample, observations) in &observations {
+                for observation in observations {
+                    if !supports_allele(observation.prob_ref(), observation.prob_alt()) {
+                        against_ref
+                            .entry((sample.to_string(), observation.fragment_id))
+                            .or_default()
+                            .insert(position);
+                    }
+                }
             }
             if var_node.max_vaf() < min_vaf {
                 continue;
@@ -203,12 +221,6 @@ impl VariantGraph {
 
             for (sample, observations) in observations {
                 for observation in observations {
-                    let supports_allele = |numerator, denominator| {
-                        matches!(
-                            BayesFactor::new(numerator, denominator).evidence_kass_raftery(),
-                            KassRaftery::Positive | KassRaftery::Strong | KassRaftery::VeryStrong
-                        )
-                    };
                     if supports_allele(observation.prob_alt(), observation.prob_ref()) {
                         // Read supports variant
                         supporting_reads
@@ -251,20 +263,14 @@ impl VariantGraph {
             }
         }
 
-        // For each (sample, fragment_id), if this fragment supports
-        // any variant node at position P, remove its ref node entries at position P.
-        // This fixes false ref support from normalized multi-allelic sites where a
-        // fragment supporting alt allele B is incorrectly recorded as ref support
-        // when processing alt allele A at the same position.
-        for nodes in supporting_reads.values_mut() {
-            let variant_positions: HashSet<i64> = nodes
-                .iter()
-                .filter(|&&n| variant_graph.graph[n].node_type == NodeType::Variant)
-                .map(|&n| variant_graph.graph[n].pos)
-                .collect();
+        // Normalized multi-allelic sites compare the reference with one alternative allele per
+        // record, but a fragment only supports the reference if it favors it over all of them.
+        for (fragment, nodes) in supporting_reads.iter_mut() {
+            let positions = against_ref.get(fragment);
             nodes.retain(|&n| {
-                variant_graph.graph[n].node_type != NodeType::Reference
-                    || !variant_positions.contains(&variant_graph.graph[n].pos)
+                let node = &variant_graph.graph[n];
+                node.node_type.is_variant()
+                    || !positions.is_some_and(|positions| positions.contains(&node.pos))
             });
         }
 
