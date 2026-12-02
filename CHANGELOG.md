@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.21.1](https://github.com/fxwiegand/haplodon/compare/v0.21.0...v0.21.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* Deduplicate beam paths that only differ in non-coding alleles ([#357](https://github.com/fxwiegand/haplodon/issues/357)) ([60e4d07](https://github.com/fxwiegand/haplodon/commit/60e4d07d715542c8cd321e5c5114579ea3095ddc))
+* Leave out alleles within a deletion on the same haplotype ([#356](https://github.com/fxwiegand/haplodon/issues/356)) ([0234a56](https://github.com/fxwiegand/haplodon/commit/0234a566a3ae39f8cdcbd13d2af1c93d69d43d66))
+* Prune edges without reads per allele instead of per gap ([#355](https://github.com/fxwiegand/haplodon/issues/355)) ([754815a](https://github.com/fxwiegand/haplodon/commit/754815a5928b61d39683d7793a88e607095be326))
+
 ## [0.21.0](https://github.com/fxwiegand/haplodon/compare/v0.20.1...v0.21.0) (2026-11-19)
 
 
