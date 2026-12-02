@@ -1012,6 +1012,6 @@ mod tests {
         graph.prune_edges_without_evidence();
 
         assert_eq!(graph.graph.edge_count(), 6);
-        assert_eq!(graph.top_k_paths(&(0..=2), 10).len(), 4);
+        assert_eq!(graph.top_k_paths(&(0..=2), 10, |_| true).len(), 4);
     }
 }
