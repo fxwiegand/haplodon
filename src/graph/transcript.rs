@@ -253,7 +253,7 @@ impl Transcript {
             let mut last_cds_idx: Option<usize> = None;
 
             for (i, node) in nodes.iter().enumerate() {
-                if !in_cds(node.pos) {
+                if !in_cds(node.pos) || node.pos < variant_end(&filtered_nodes) {
                     continue;
                 }
                 if let Some(prev_idx) = last_cds_idx {
@@ -279,13 +279,6 @@ impl Transcript {
             (filtered_nodes, filtered_edges)
         };
 
-        // Sorted by alleles to make ties reproducible.
-        let alleles = |nodes: &[Node]| {
-            nodes
-                .iter()
-                .map(|n| (n.pos, n.node_type.is_variant(), n.hgvsg_token()))
-                .collect_vec()
-        };
         let mut blocks: Vec<Haplotypes> = Vec::new();
         for block in graph.phase_blocks() {
             // Blocks without coding variants, like intronic ones, don't change the protein.
@@ -303,6 +296,7 @@ impl Transcript {
                 );
                 return Ok((vec![], samples));
             }
+            // Sorted by alleles to make ties reproducible.
             let haplotypes: Haplotypes = paths
                 .iter()
                 .map(coding_haplotype)
@@ -354,6 +348,7 @@ impl Transcript {
                         .iter()
                         .cartesian_product(&block)
                         .map(|(upstream, downstream)| concat([upstream, downstream]))
+                        .unique_by(|(nodes, _)| alleles(nodes))
                         .collect();
                 }
                 _ => merged.push(block),
@@ -639,13 +634,37 @@ fn concat<'a>(parts: impl IntoIterator<Item = &'a Haplotype>) -> Haplotype {
     let mut nodes = Vec::new();
     let mut supporting_reads = Vec::new();
     for (part_nodes, part_reads) in parts {
+        let end = variant_end(&nodes);
+        let skip = part_nodes.iter().take_while(|node| node.pos < end).count();
+        if skip == part_nodes.len() {
+            continue;
+        }
         if !nodes.is_empty() {
             supporting_reads.push(HashMap::new());
         }
-        nodes.extend(part_nodes.iter().cloned());
-        supporting_reads.extend(part_reads.iter().cloned());
+        nodes.extend(part_nodes[skip..].iter().cloned());
+        supporting_reads.extend(part_reads[skip..].iter().cloned());
     }
     (nodes, supporting_reads)
+}
+
+/// The alleles of a haplotype, which tell haplotypes apart.
+fn alleles(nodes: &[Node]) -> Vec<(i64, bool, String)> {
+    nodes
+        .iter()
+        .map(|n| (n.pos, n.node_type.is_variant(), n.hgvsg_token()))
+        .collect()
+}
+
+/// End of the reference bases replaced by the variants of a haplotype. Alleles that start
+/// before it, e.g. inside a deletion, can't be on the same copy and are left out.
+fn variant_end(nodes: &[Node]) -> i64 {
+    nodes
+        .iter()
+        .filter(|node| node.node_type.is_variant())
+        .map(|node| node.pos + node.reference_allele.len() as i64)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Joins the chosen haplotypes, keeping blocks without a choice at the reference.
@@ -1242,6 +1261,30 @@ chr1\tsource\tCDS\t400\t500\t.\t-\t0\tID=ENSP00000493377
 
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].len(), 4);
+    }
+
+    #[test]
+    fn alleles_inside_a_deletion_are_left_out() {
+        let transcript = transcript(Strand::Forward, vec![Cds::new(0, 29, 0)]);
+        let reference = HashMap::from([("test".to_string(), CODING.to_vec())]);
+        // The deletion of an alanine codon and an SNV in its deleted bases.
+        let variants = [(5, "AGCA", "A"), (7, "C", "T")];
+        let proteins = |edges: &[(usize, bool, bool, u32)]| {
+            let graph = phased_graph(&variants, edges);
+            let (_, scores) = score_graph(&transcript, graph, &reference, &HashMap::new());
+            scores
+                .iter()
+                .map(|score| score.0.altered_protein.to_string())
+                .sorted()
+                .collect_vec()
+        };
+
+        let linked = proteins(&[(0, false, false, 5), (0, true, true, 5)]);
+        // Without reads in between, the two blocks are merged as they share a codon.
+        let unlinked = proteins(&[]);
+
+        assert_eq!(linked, ["MAAAAAAAAX", "MAAAAAAAX"]);
+        assert_eq!(unlinked, ["MAAAAAAAAX", "MAAAAAAAX", "MAVAAAAAAX"]);
     }
 
     #[test]
